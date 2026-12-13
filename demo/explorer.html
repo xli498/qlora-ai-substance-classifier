@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>年报 AI 实质性识别 · 错例对照</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;color:#19273e;background:#f4f6fa;font:15px/1.6 "PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+main {width:min(1120px,92%);margin:auto;padding:35px 0}
+header,footer,.filters,.headline,.legend {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header {border-bottom:1px solid #cfd7e3;padding-bottom:17px}
+header b {font-size:18px;letter-spacing:-.02em}
+header b:before {content:"";display:inline-block;background:#3456b8;width:9px;height:17px;transform:skew(-20deg);box-shadow:12px 0 #f17a4d;margin:0 25px 0 3px;vertical-align:-2px}
+h1 {margin:29px 0 4px;font-size:clamp(25px,3vw,36px);letter-spacing:-1px}
+h2,p {margin:0}
+h2 {font-size:18px}
+p,small,header span,footer {color:#55647a}
+section,article {background:white;border:1px solid #dce2eb;border-radius:16px;padding:24px;margin:22px 0}
+.chart {display:grid;grid-template-columns:minmax(125px,18%) 1fr 40px;gap:12px;align-items:center;margin:16px 0}
+.bar {display:flex;height:34px;color:white;border-radius:5px;overflow:hidden;font:bold 14px Arial}
+.bar span {display:grid;place-items:center}
+.fp {background:#3456b8}
+.fn {background:#ac492c}
+.legend {justify-content:flex-start;color:#55647a;font-size:13px}
+.legend i {width:10px;height:10px;border-radius:3px;display:inline-block;margin-right:5px}
+button,input,select {font:inherit;color:inherit;border:1px solid #cfd7e3;background:white;padding:10px 14px;border-radius:9px;max-width:100%;min-width:0}
+input {flex:1;min-width:min(230px,100%)}
+select,button {cursor:pointer}
+button:hover:not(:disabled) {background:#eef2fe}
+button:disabled {opacity:.45;cursor:default}
+output {font:600 14px monospace;color:#3456b8}
+article {margin:14px 0}
+#labels {color:#90381d;font-weight:600}
+#runs {display:flex;gap:7px;flex-wrap:wrap;margin-top:16px}
+#runs span {font-size:13px;background:#eef1f6;color:#506078;border-radius:6px;padding:5px 10px}
+#runs .miss {color:#923812;background:#ffeddf}
+#excerpt {line-height:2;white-space:pre-line;overflow-wrap:anywhere;max-height:345px;overflow:auto;margin:20px 0;padding:15px;background:#f8f9fc;border-left:3px solid #3456b8}
+mark {background:#ffe888}
+footer {font-size:13px}
+@media(max-width:620px) {
+  main {padding-top:18px}
+  section,article {padding:16px}
+  .chart {grid-template-columns:1fr 34px;gap:4px}
+  .chart>span {grid-column:1 / -1}
+  .filters {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  input {grid-column:1 / -1}
+  select {font-size:14px;padding:10px 6px}
+}
+</style>
+<main>
+  <header><b>年报 AI 实质性识别</b><span>Qwen2.5 1.5B　/　LoRA r16</span></header>
+  <h1>训练规模变化后，哪些错例还在？</h1>
+  <p id="overview"></p>
+  <section>
+    <div class="headline"><h2>各配置错例数</h2>
+      <div class="legend"><span><i class="fp"></i>误报 FP</span><span><i class="fn"></i>漏报 FN</span></div>
+    </div>
+    <div id="bars"></div>
+    <small>横条按错例最多的配置等比例缩放。训练样本数 × 轮次，测试集固定为 300 条。下方筛选只改变样本列表。</small>
+  </section>
+  <div class="filters">
+    <input type="search" id="search" placeholder="搜索年报原文或编号" aria-label="搜索年报原文或编号">
+    <select id="kind" aria-label="错误方向"><option value="">全部方向</option><option value="FP">误报 FP</option><option value="FN">漏报 FN</option></select>
+    <select id="run" aria-label="配置范围"><option value="">全部配置</option><option value="all">三组都错</option><option value="one">仅一组出错</option></select>
+    <button id="reset">重置筛选</button>
+  </div>
+  <article>
+    <div class="headline"><h2 id="sample"></h2><output id="index" aria-live="polite"></output></div>
+    <div id="labels"></div><div id="runs"></div>
+    <div id="excerpt" tabindex="0" aria-label="测试集原文"></div>
+    <footer><button id="prev">← 上一条</button><button id="next">下一条 →</button></footer>
+  </article>
+  <footer>来源为 results 目录下六份 FP / FN 历史文件。原文为测试集截断片段。“未列错”仅表示该编号未出现在对应错例文件中。本页不调用模型。</footer>
+</main>
+<script>
+const {runs,items} = /*DATA*/;
+const $ = id => document.getElementById(id);
+function part(parent,tag,text,cls='') {
+  const node=document.createElement(tag);
+  node.textContent=text;
+  node.className=cls;
+  parent.append(node);
+  return node;
+}
+const keys=Object.keys(runs);
+const counts=keys.map(key=>items.filter(item=>item.runs.includes(key)));
+const max=Math.max(1,...counts.map(rows=>rows.length));
+const common=items.filter(item=>item.runs.length===keys.length).length;
+$('overview').textContent='共 '+items.length+' 条不同错例，其中 '+common+' 条在三组中都出错。';
+keys.forEach((key,i)=>{
+  const row=part($('bars'),'div','','chart');
+  part(row,'span',runs[key]);
+  const bar=part(row,'div','','bar');
+  for (const type of ['FP','FN']) {
+    const n=counts[i].filter(item=>item.kind===type).length;
+    const block=part(bar,'span',n,type.toLowerCase());
+    block.style.width=100*n/max+'%';
+    block.setAttribute('aria-label',type+' '+n);
+  }
+  part(row,'b',counts[i].length);
+  const option=part($('run'),'option',runs[key]);
+  option.value=key;
+});
+let results=[], position=0;
+function display() {
+  const item=results[position];
+  $('index').textContent=results.length ? (position+1)+' / '+results.length : '0 / 0';
+  $('prev').disabled=position===0;
+  $('next').disabled=position>=results.length-1;
+  $('sample').textContent=item ? '样本 #'+item.id : '没有匹配的错例';
+  $('runs').replaceChildren();
+  $('excerpt').replaceChildren();
+  $('excerpt').hidden=!item;
+  $('labels').textContent='';
+  if (!item) return;
+  $('labels').textContent=item.kind==='FP' ? '误报 · 标注为非实质，预测为实质' : '漏报 · 标注为实质，预测为非实质';
+  for (const key of keys) {
+    const miss=item.runs.includes(key);
+    part($('runs'),'span',runs[key]+(miss?' · 出错':' · 未列错'),miss?'miss':'');
+  }
+  const term=$('search').value.trim().toLowerCase();
+  const lower=item.text.toLowerCase();
+  let cursor=0;
+  while(term) {
+    const at=lower.indexOf(term,cursor);
+    if(at<0) break;
+    $('excerpt').append(item.text.slice(cursor,at));
+    part($('excerpt'),'mark',item.text.slice(at,at+term.length));
+    cursor=at+term.length;
+  }
+  $('excerpt').append(item.text.slice(cursor));
+  $('excerpt').scrollTop=0;
+}
+function filter() {
+  const term=$('search').value.trim().toLowerCase(), kind=$('kind').value, run=$('run').value;
+  results=items.filter(item=>
+    (!kind || kind===item.kind) &&
+    (!run || (run==='all' ? item.runs.length===keys.length : run==='one' ? item.runs.length===1 : item.runs.includes(run))) &&
+    (String(item.id)===term || item.text.toLowerCase().includes(term))
+  );
+  position=0;
+  display();
+}
+for(const id of ['kind','run','search']) $(id).oninput=filter;
+$('prev').onclick=()=>{position--;display()};
+$('next').onclick=()=>{position++;display()};
+$('reset').onclick=()=>{for(const id of ['kind','run','search']) $(id).value='';filter()};
+filter();
+</script>
+</html>

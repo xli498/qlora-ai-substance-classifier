@@ -6,3 +6,4 @@ qlora-annual-report-adapter/
 adapter*/
 *.safetensors
 .env
+/errors.html

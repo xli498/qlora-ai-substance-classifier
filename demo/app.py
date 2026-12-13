@@ -21,6 +21,7 @@
   ./venv/bin/python app.py
   浏览器打开 http://127.0.0.1:7860
 """
+import html
 import json
 import os
 import re
@@ -36,7 +37,7 @@ if "[" in _no_proxy:
     os.environ["no_proxy"] = ",".join(_parts)
     os.environ["NO_PROXY"] = ",".join(_parts)
 
-JEV = "/home/hatch/workspace/skills/openrouter/bin/jev_score.py"
+JEV = os.path.expanduser(os.environ.get("JEV_SCORE_SCRIPT", "~/workspace/skills/openrouter/bin/jev_score.py"))
 
 # 真实打分口径（来自 ~/workspace/goals/ai/full/scripts/f05b_substance.py）
 QUESTION = {
@@ -103,17 +104,19 @@ def jev_score_1to5(text):
         os.unlink(qfile)
 
 
+KEYWORD = re.compile("|".join(map(re.escape, sorted(set(AI_KEYWORDS), key=len, reverse=True))))
+
+
 def extract_key_sentences(text, max_sentences=5):
     """抽取含 AI 关键词的关键句（用于展示依据），复用论文上下文抽取思路。"""
     # 按句号/分号/换行切分
     sentences = re.split(r"[。；\n]+", text)
-    pat = re.compile("|".join(re.escape(k) for k in AI_KEYWORDS))
     scored = []
     for s in sentences:
         s = s.strip()
         if len(s) < 10:
             continue
-        hits = pat.findall(s)
+        hits = KEYWORD.findall(s)
         if hits:
             # 去重关键词计数，命中越多越关键
             scored.append((len(set(hits)), s))
@@ -123,15 +126,7 @@ def extract_key_sentences(text, max_sentences=5):
 
 def highlight_keywords(text):
     """高亮 AI 关键词（HTML）。"""
-    # 按长度降序避免子串先被替换（如"智能"先于"人工智能"）
-    kws = sorted(set(AI_KEYWORDS), key=len, reverse=True)
-    # 转义 HTML
-    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    for kw in kws:
-        text = text.replace(
-            kw, f'<mark style="background:#fff3b0;padding:1px 3px;border-radius:3px;">{kw}</mark>'
-        )
-    return text
+    return KEYWORD.sub(lambda m: "<mark>" + m.group() + "</mark>", html.escape(text))
 
 
 def classify(score):
@@ -155,7 +150,7 @@ EXAMPLE_SUBSTANTIAL = (
 )
 
 
-def predict(text):
+def predict(text, score_requested=True):
     text = (text or "").strip()
     if not text:
         return (
@@ -171,15 +166,26 @@ def predict(text):
             "",
             "⚠️ 文本过短，无法打分",
         )
+    sample = text[:3000]
+    note = f"本次分析前 {len(sample)} 字，共 {len(text)} 字。"
+    sentences = extract_key_sentences(sample)
+    evidence = "<h3>关键词命中句</h3>" + "".join(
+        "<p>" + highlight_keywords(sentence) + "</p>" for sentence in sentences
+    )
+    if not sentences:
+        evidence += "<p>没有找到足够长的关键词句。</p>"
+    highlighted = "<div style='white-space:pre-wrap'>" + highlight_keywords(sample) + "</div>"
+    if not score_requested:
+        return "### 仅查看原文", evidence, highlighted, note + " 未调用模型，不提供分类。"
+    if not os.path.isfile(JEV):
+        return "### 评分服务未配置", evidence, highlighted, note + " 请配置 JEV_SCORE_SCRIPT 后重启。"
     try:
-        score, probs = jev_score_1to5(text[:3000])
-    except Exception as e:
-        return (
-            "打分失败",
-            "",
-            "",
-            f"❌ 后端调用失败：{e}",
-        )
+        score, probs = jev_score_1to5(sample)
+        if not 1 <= score <= 5 or any(not 0 <= v <= 1 for v in probs.values()):
+            raise ValueError("分值越界")
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, RuntimeError, AttributeError):
+        # A scorer error can contain the command, credentials or source text.
+        return "### 评分未完成", evidence, highlighted, note + " 请检查评分脚本和服务配置。"
 
     label, color = classify(score)
 
@@ -196,34 +202,17 @@ def predict(text):
         dist_lines.append(f"- {k}分：{p:.0%} {bar}")
     result_md += "\n".join(dist_lines)
 
-    # 依据：关键句
-    key_sents = extract_key_sentences(text)
-    if key_sents:
-        ev_md = "### 关键句（命中 AI 关键词）\n\n"
-        for i, s in enumerate(key_sents, 1):
-            ev_md += f"{i}. {s}\n\n"
-    else:
-        ev_md = "### 关键句\n\n未命中 AI 关键词（注意：若文本仅含“智能”泛词，论文管线直接记 1 分）。"
-
-    # 高亮原文
-    highlighted = highlight_keywords(text[:3000])
-
-    note = (
-        "⚠️ 本次打分为 **teacher 模型（Jev）实时打分**，非 QLoRA 蒸馏权重输出。"
-        "口径与论文 Phase 5b 一致。"
-    )
-    return result_md, ev_md, highlighted, note
+    return result_md, evidence, highlighted, note + " 教师模型 Jev 实时评分，非 QLoRA 推理。"
 
 
 def build_ui():
     import gradio as gr
 
-    with gr.Blocks(title="年报 AI 实质性识别 Demo") as demo:
+    with gr.Blocks(title="年报 AI 实质性识别", analytics_enabled=False) as demo:
         gr.Markdown("# 年报 AI 实质性识别 Demo")
         gr.Markdown(
-            "> ⚠️ **演示声明**：本 Demo 后端调用 teacher 模型（Jev, typesafe/jev-1.13）"
-            "按论文原始口径实时打分，**不是**已发布的 QLoRA 蒸馏权重。"
-            "QLoRA 微调权重尚未发布，本地无模型可跑。"
+            "点击「提取关键句」仅做本地文本分析。点击「教师模型打分」会将前 3000 字交给外部 Jev 评分脚本，可能产生费用。"
+            "请使用公开资料。此处不运行 QLoRA 权重。"
         )
         with gr.Row():
             with gr.Column(scale=3):
@@ -235,23 +224,26 @@ def build_ui():
                 with gr.Row():
                     btn_fluff = gr.Button("示例：套话型", variant="secondary")
                     btn_sub = gr.Button("示例：实质型", variant="secondary")
-                    btn_run = gr.Button("开始打分", variant="primary")
+                with gr.Row():
+                    btn_local = gr.Button("提取关键句", variant="primary")
+                    btn_run = gr.Button("教师模型打分", interactive=os.path.isfile(JEV))
+                if not os.path.isfile(JEV):
+                    gr.Markdown("未配置 JEV_SCORE_SCRIPT，当前仅启用原文分析。")
             with gr.Column(scale=2):
                 out_result = gr.Markdown(label="判定结果")
                 out_note = gr.Markdown(label="说明")
         with gr.Row():
-            out_evidence = gr.Markdown(label="判定依据")
+            out_evidence = gr.HTML(label="判定依据")
         with gr.Row():
             out_highlight = gr.HTML(label="关键词高亮原文")
 
         gr.Markdown("---")
         gr.Markdown(CRITERIA_TEXT)
 
-        btn_run.click(
-            fn=predict,
-            inputs=[txt],
-            outputs=[out_result, out_evidence, out_highlight, out_note],
-        )
+        outputs = [out_result, out_evidence, out_highlight, out_note]
+        txt.change(fn=lambda: ("", "", "", ""), outputs=outputs)
+        btn_local.click(fn=lambda text: predict(text, False), inputs=[txt], outputs=outputs)
+        btn_run.click(fn=lambda text: predict(text), inputs=[txt], outputs=outputs)
         btn_fluff.click(fn=lambda: EXAMPLE_FUFF, outputs=[txt])
         btn_sub.click(fn=lambda: EXAMPLE_SUBSTANTIAL, outputs=[txt])
 
