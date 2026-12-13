@@ -13,8 +13,8 @@
 ## 任务与数据
 
 - **标签来源**：33,948 条公司—年年报文本经大模型按统一口径打分（≤1.5 判非实质、≥2.5 判实质），从中筛选类别平衡语料。
-- **数据集**：v1 共 3,000 条（train/val/test = 2400/300/300）；v2 扩至 6,400 条（按同样 8:1:1 划分）。
-- **完整性**：训练前用 `scripts/leakage_check.py` 按文本哈希自查——train/val/test 两两零重叠、标签五五开，结果见下文。
+- **数据集**：v1 共 3,000 条（train/val/test = 2400/300/300）；v2 训练集扩至 6,400 条，复用 v1 的验证集和测试集。
+- **完整性**：历史自查记录为集合间零重叠、标签均衡。旧脚本将提示词前缀计入哈希，可能漏掉提示词不同的同一段原文。当前脚本只比较 `input` 原文是否完全相同，不检测近似改写。原始数据未随仓库发布，历史结果尚未按新口径复核。
 
 ## 方法
 
@@ -45,14 +45,18 @@
 
 ## 复现
 
+以下命令以 v1 为例。`--strict` 在跨集合重叠时返回 1，文件缺失、空集或无效输入返回 2。遇到非零退出码先排查数据，再训练。只查看报告可省略 `--strict`。
+
 ```bash
 pip install -r requirements.txt
 # 1) 构建数据（见下方数据说明）
 python scripts/build_data.py        # v1 3000 条；build_data_v2.py 为 6400 条
 # 2) 泄漏自查（训练前必跑）
-python scripts/leakage_check.py ./data ./data_v2
+python scripts/leakage_check.py --strict ./data
+# 如已运行 build_data_v2.py，再检查 train_v2.jsonl 与同级 data/ 中的 val/test
+# python scripts/leakage_check.py --strict ./data ./data_v2
 # 3) 训练（QLORA_DATA_DIR / QLORA_OUT_DIR 可覆盖路径）
-python scripts/train_qlora.py
+QLORA_DATA_DIR=./data python scripts/train_qlora.py
 # 4) 评测
 python scripts/eval_qlora.py --adapter ./qlora-annual-report-adapter --data ./data/test.jsonl
 ```
